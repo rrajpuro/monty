@@ -431,8 +431,7 @@ pub(crate) struct HostNames {
     pub(crate) lookup: Option<Py<PyDict>>,
     /// The session's `external_modules=`.
     pub(crate) modules: Option<HostModules>,
-    /// `external_lookup=` keys holding coroutine functions, sent with a
-    /// `feed_run` so a bare call to one starts without waiting.
+    /// Bare names of coroutine functions used to classify lazy or streamed calls.
     pub(crate) async_functions: Vec<String>,
 }
 

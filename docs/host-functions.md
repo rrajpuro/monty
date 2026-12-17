@@ -307,6 +307,47 @@ In JavaScript every host function may be async, and there is no separate pool cl
 The sync [`Monty`][pydantic_monty.Monty] cannot drive coroutine host functions — use `AsyncMonty`, or resolve the pending futures by hand with
 [`feed_start`](snapshots.md).
 
+### Deferring async host calls
+
+By default, calling an async host function reaches the host immediately.
+Pass `lazy_async_calls=True` to Python's `AsyncMontySession.feed_run` to create a single-use coroutine instead.
+Its arguments are evaluated at the call, but they cross to the host only when Monty starts running the coroutine.
+
+```python
+import asyncio
+
+from pydantic_monty import AsyncMonty
+
+
+async def check(device: str) -> str:
+    return device
+
+
+async def main():
+    async with AsyncMonty() as pool:
+        async with pool.checkout() as session:
+            result = await session.feed_run(
+                "a = check('A')\nb = check('B')\nawait a",
+                external_lookup={'check': check},
+                lazy_async_calls=True,
+            )
+            assert result == 'A'  # Only A reached the host.
+
+
+asyncio.run(main())
+```
+
+Use `await asyncio.gather(a, b)` to run both concurrently, or `asyncio.create_task(b)` to schedule `b`.
+The pool's `stream_async_calls` option still controls how calls travel to the host once scheduled.
+A coroutine stored in a session keeps its behavior across feeds and dumps.
+The host resolves its function by name when it runs, so supply the callback on the feed that awaits it.
+
+Both sync and async [`feed_start`](snapshots.md) also accept `lazy_async_calls=True`.
+When driving snapshots yourself, pass `lazy_async_calls=['check', 'reboot']` to declare additional bare
+async names without providing callbacks. A call to an undeclared bare name still reaches the host immediately.
+An explicit sync function or local definition keeps its normal behavior.
+A deferred call can receive a result directly or a pending future through the usual snapshot API.
+
 ### Starting calls without waiting
 
 A call to an ordinary host function suspends the worker until the host answers it.

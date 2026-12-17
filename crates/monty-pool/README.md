@@ -89,6 +89,11 @@ Its `os_policy` sets the clock, timezone, initial random state and sleep policy 
 `CallHost` delegates calls to the caller's OS handler through `TurnEvent::OsCall`.
 Every suspension variant of `TurnEvent` carries `position`, a `SourceRange` locating the suspending expression.
 
+Use `Checkout::set_lazy_async_calls(true)` to defer async host calls until their coroutine runs.
+With this option, `Checkout::set_async_functions` also declares bare async names for a manual driver.
+An unpolled call consumes no suspension or call ID. No streamed-call handler is required.
+This mode needs a worker that understands `lazy_feed`. Older workers cannot execute these feeds.
+
 With `PoolConfig::stream_async_calls` (on for `PoolConfig::remote`, off for `PoolConfig::subprocess`) and a handler
 passed to `Checkout::set_streamed_call_handler`, calls to async host functions (a `MontyObject::async_function` value,
 or a name given to `Checkout::set_async_functions`) that the sandbox does not await at once do not suspend: the worker

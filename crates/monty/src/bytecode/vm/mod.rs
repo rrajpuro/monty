@@ -16,6 +16,8 @@ mod format;
 mod generator;
 pub(super) use generator::GeneratorRole;
 pub(crate) use generator::{Generator, PyGeneratorImpl};
+mod host_coroutine;
+pub(crate) use host_coroutine::compile_host_await;
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
@@ -90,6 +92,8 @@ use crate::{
 /// - `FramePushed`: a new frame was pushed for coroutine execution
 /// - `Yield`: all tasks blocked, yield to caller with pending futures
 enum AwaitResult {
+    /// A native coroutine has reached its first poll.
+    Dispatch(Box<FrameExit>),
     /// The awaited value resolved immediately (e.g., resolved ExternalFuture).
     ValueReady(Value),
     /// A new frame was pushed to execute a coroutine.
@@ -207,6 +211,8 @@ pub enum FrameExit {
         /// (without external function support), this IP is used to restore the frame pointer
         /// before raising `NameError`, so the traceback points to the name rather than the call.
         name_load_ip: Option<usize>,
+        /// Original creation site for a deferred external call.
+        deferred_from: Option<SourceRange>,
         /// The callee is an async host function (see [`CallResult::External`]).
         is_async: bool,
     },
@@ -1221,6 +1227,7 @@ impl<'h> VM<'h> {
                 args,
                 call_id: self.allocate_call_id(),
                 name_load_ip: self.ext_function_load_ip.take(),
+                deferred_from: None,
                 is_async,
             },
             CallResult::OsCall(call) => return self.prepare_os_call(call, None),
@@ -1253,6 +1260,7 @@ impl<'h> VM<'h> {
                         Ok(None)
                     }
                     AwaitResult::FramePushed => Ok(None),
+                    AwaitResult::Dispatch(exit) => Ok(Some(*exit)),
                     AwaitResult::Yield(pending_calls) => Ok(Some(FrameExit::ResolveFutures(pending_calls))),
                 };
             }
@@ -1986,6 +1994,7 @@ impl<'h> VM<'h> {
                                 self.push(v);
                             }
                             Ok(AwaitResult::FramePushed) => {}
+                            Ok(AwaitResult::Dispatch(exit)) => return Ok(*exit),
                             Ok(AwaitResult::Yield(pending)) => {
                                 // All tasks blocked - return to host
                                 return Ok(FrameExit::ResolveFutures(pending));
@@ -2065,6 +2074,7 @@ impl<'h> VM<'h> {
                             self.push(value);
                         }
                         Ok(AwaitResult::FramePushed) => {}
+                        Ok(AwaitResult::Dispatch(exit)) => return Ok(*exit),
                         Ok(AwaitResult::Yield(pending_calls)) => {
                             // All tasks are blocked - return control to host
                             return Ok(FrameExit::ResolveFutures(pending_calls));
@@ -2693,11 +2703,25 @@ impl<'h> VM<'h> {
     /// `instruction_ip` still names the suspending opcode; its location entry
     /// gives the byte range, so this reads no source.
     pub(crate) fn suspension_position(&self) -> SourceRange {
+        self.suspension_range()
+            .map_or_else(SourceRange::unknown, |range| self.source_position(range))
+    }
+
+    /// Keep the interned filename until the call reaches the host. Dormant
+    /// coroutines may outlive the frame and even the feed that created them.
+    fn suspension_range(&self) -> Option<CodeRange> {
         let frame = &self.current_frame;
         // A synthetic continuation has no source of its own: a direct host call belongs to its caller.
-        self.code_position(frame.code, self.instruction_ip)
-            .or_else(|| self.code_position(self.suspended_frames.last()?.code, frame.call_offset? as usize))
-            .unwrap_or_else(SourceRange::unknown)
+        frame
+            .code
+            .location_for_offset(self.instruction_ip)
+            .or_else(|| {
+                self.suspended_frames
+                    .last()?
+                    .code
+                    .location_for_offset(frame.call_offset? as usize)
+            })
+            .map(LocationEntry::range)
     }
 
     /// Returns the source position of the `await` the main task is blocked on.
@@ -2715,23 +2739,21 @@ impl<'h> VM<'h> {
                 .and_then(|task| {
                     let (frame, callers) = task.frames.split_last()?;
                     let code = |id| frame_code(self.interns, self.module_code, id);
-                    self.code_position(code(frame.function_id), task.instruction_ip)
-                        .or_else(|| self.code_position(code(callers.last()?.function_id), frame.call_offset? as usize))
+                    code(frame.function_id)
+                        .location_for_offset(task.instruction_ip)
+                        .or_else(|| code(callers.last()?.function_id).location_for_offset(frame.call_offset? as usize))
                 })
-                .unwrap_or_else(SourceRange::unknown)
+                .map_or_else(SourceRange::unknown, |entry| self.source_position(entry.range()))
         }
     }
 
-    /// The byte range of the instruction at `offset` in `code`, named by its source.
-    fn code_position(&self, code: &Code, offset: usize) -> Option<SourceRange> {
-        code.location_for_offset(offset).map(|entry| {
-            let range = entry.range();
-            SourceRange::new(
-                self.interns.get_filename(range.filename),
-                range.start_byte,
-                range.end_byte,
-            )
-        })
+    /// Resolve the interned filename only when a suspension needs to cross the host boundary.
+    fn source_position(&self, range: CodeRange) -> SourceRange {
+        SourceRange::new(
+            self.interns.get_filename(range.filename),
+            range.start_byte,
+            range.end_byte,
+        )
     }
 
     /// Captures the caller's current bytecode offset for a call site, or `None`
@@ -2812,7 +2834,15 @@ impl<'h> VM<'h> {
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.instruction_ip);
-            let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
+            // Only the direct-call fast path needs a name hint. Values supplied
+            // by the host already carry their own sync/async classification.
+            let name = self.interns.get_str(name_id);
+            let is_async = self
+                .interns
+                .lazy_async_calls
+                .as_ref()
+                .is_some_and(|names| names.contains(name));
+            let function = self.heap.get_ext_function(name, is_async);
             self.push(function);
         } else {
             self.push(value);

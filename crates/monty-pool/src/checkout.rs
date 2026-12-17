@@ -520,6 +520,8 @@ pub struct Checkout {
     /// Names sent as `Feed.async_functions` with every later feed, or `None`
     /// to make calls to async host functions suspend; see [`Checkout::set_async_functions`].
     async_functions: Option<Vec<String>>,
+    /// Use the lazy feed request even if there are no named callbacks.
+    lazy_async_calls: bool,
     /// The session's `Configure.accepts_streamed_calls`: without it no feed asks the worker to stream.
     accepts_streamed_calls: bool,
     /// The handler the next feed adopts once accepted (see [`Checkout::set_streamed_call_handler`]).
@@ -769,6 +771,7 @@ fn is_execution_turn(request: &pb::ClientRequest) -> bool {
         request.kind,
         Some(
             pb::client_request::Kind::Feed(_)
+                | pb::client_request::Kind::LazyFeed(_)
                 | pb::client_request::Kind::ResumeCall(_)
                 | pb::client_request::Kind::ResumeNameLookup(_)
                 | pb::client_request::Kind::ResumeFutures(_)
@@ -789,7 +792,11 @@ fn is_mid_turn(event: &pb::WorkerEvent) -> bool {
 fn opens_session(request: &pb::ClientRequest) -> bool {
     matches!(
         request.kind,
-        Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::Load(_))
+        Some(
+            pb::client_request::Kind::Feed(_)
+                | pb::client_request::Kind::LazyFeed(_)
+                | pb::client_request::Kind::Load(_)
+        )
     )
 }
 
@@ -943,6 +950,7 @@ impl Checkout {
             armed_deadline: None,
             restored_script_name: None,
             async_functions: Some(Vec::new()),
+            lazy_async_calls: false,
             accepts_streamed_calls,
             next_streamed_call_handler: None,
             feed_handler: None,
@@ -1177,19 +1185,22 @@ impl Checkout {
         let handler = self.next_streamed_call_handler.take();
         // a session that does not accept streamed calls never asks the worker for them
         self.feed_handler = handler.filter(|_| self.accepts_streamed_calls && self.async_functions.is_some());
-        let request = traced_request(
-            pb::client_request::Kind::Feed(pb::Feed {
-                code: code.into(),
-                inputs,
-                values: Some(values),
-                skip_type_check,
-                cwd,
-                async_functions: self.async_functions.clone().unwrap_or_default().into(),
-                stream_async_calls: self.feed_handler.is_some(),
-                resolve_type_check_imports: self.feed_mounts.is_some(),
-            }),
-            options,
-        );
+        let feed = pb::Feed {
+            code: code.into(),
+            inputs,
+            values: Some(values),
+            skip_type_check,
+            cwd,
+            async_functions: self.async_functions.clone().unwrap_or_default().into(),
+            stream_async_calls: self.feed_handler.is_some(),
+            resolve_type_check_imports: self.feed_mounts.is_some(),
+        };
+        let kind = if self.lazy_async_calls {
+            pb::client_request::Kind::LazyFeed(feed)
+        } else {
+            pb::client_request::Kind::Feed(feed)
+        };
+        let request = traced_request(kind, options);
         let outcome = self.expect_turn(&request, on_print).await;
         // The worker adopts the directory as the request arrives, before the
         // stubs ask and type checking, so once the request reached it every
@@ -1647,6 +1658,14 @@ impl Checkout {
         self.async_functions = names;
     }
 
+    /// When enabled, calls to async host values and bare names declared
+    /// with [`Self::set_async_functions`] return single-use coroutines.
+    /// Dispatch occurs on first poll, with the usual streaming policy.
+    /// Defaults to false. Only affects calls created in subsequent feeds.
+    pub fn set_lazy_async_calls(&mut self, enabled: bool) {
+        self.lazy_async_calls = enabled;
+    }
+
     /// Sets the handler that starts each streamed call of the next feed; without
     /// one, that feed suspends at every call. The feed adopts it only once it is
     /// accepted, so a feed refused mid-suspension leaves the running feed's handler.
@@ -1711,6 +1730,11 @@ impl Checkout {
         let deadline = min_deadline(self.pool.config.request_timeout, self.backstop_deadline());
         match self.request_turn(TurnRequest::new(request), deadline, on_print).await? {
             ControlEvent::Turn(event) => Ok(event),
+            // A worker that predates lazy feeds sees an opening Configure
+            // without a first request. Never retry as an ordinary feed.
+            ControlEvent::Ok if matches!(request.kind, Some(pb::client_request::Kind::LazyFeed(_))) => {
+                Err(self.protocol_violation("worker did not accept lazy async calls"))
+            }
             other => Err(self.protocol_violation(format!("expected a turn event, got {other:?}"))),
         }
     }
@@ -1990,7 +2014,10 @@ impl Checkout {
             Ok(()) => {
                 // as `feed_with_cwd`: the worker restarts its feed clock on a
                 // `Feed`, and the `Load` reply reported the dump's last feed
-                if matches!(request.message.kind, Some(pb::client_request::Kind::Feed(_))) {
+                if matches!(
+                    request.message.kind,
+                    Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::LazyFeed(_))
+                ) {
                     self.budget.begin_feed();
                 }
                 // the `Load` reply may have tightened the budget, so an
@@ -2140,7 +2167,10 @@ impl Checkout {
         // A raw `Feed` restarts the worker's feed clock exactly as `feed` does,
         // so the client's must follow it rather than carry the last feed's
         // total into this feed's backstop.
-        if matches!(request.kind, Some(pb::client_request::Kind::Feed(_))) {
+        if matches!(
+            request.kind,
+            Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::LazyFeed(_))
+        ) {
             if self.budget.execution_clock == ExecutionClock::Cpu && self.budget.cpu_feed_suspended {
                 return Err(PoolError::Protocol(
                     "feed called while a suspension is awaiting an answer".into(),
@@ -2584,7 +2614,9 @@ impl Checkout {
                     // TypingError can only end a checked feed or a pending preflight call.
                     // Accepting it elsewhere would falsely mark a suspended feed complete.
                     let type_checked = match &request.message.kind {
-                        Some(pb::client_request::Kind::Feed(feed)) => !feed.skip_type_check,
+                        Some(pb::client_request::Kind::Feed(feed) | pb::client_request::Kind::LazyFeed(feed)) => {
+                            !feed.skip_type_check
+                        }
                         Some(pb::client_request::Kind::ResumeCall(resume)) => resume.call_id == IMPORT_STUBS_CALL_ID,
                         _ => false,
                     };
@@ -2717,6 +2749,7 @@ impl Checkout {
                         request.message.kind,
                         Some(
                             pb::client_request::Kind::Feed(_)
+                                | pb::client_request::Kind::LazyFeed(_)
                                 | pb::client_request::Kind::Load(_)
                                 | pb::client_request::Kind::Reset(_)
                         )
@@ -2724,7 +2757,10 @@ impl Checkout {
                 {
                     self.streamed_args.clear();
                     // a restored or reset session runs no streaming feed until the next `Feed`
-                    if !matches!(request.message.kind, Some(pb::client_request::Kind::Feed(_))) {
+                    if !matches!(
+                        request.message.kind,
+                        Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::LazyFeed(_))
+                    ) {
                         self.feed_handler = None;
                     }
                 }

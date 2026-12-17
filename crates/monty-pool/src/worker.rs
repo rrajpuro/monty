@@ -350,7 +350,11 @@ impl Worker {
         let request = turn.message;
         let starts_turn = matches!(
             request.kind,
-            Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::Load(_))
+            Some(
+                pb::client_request::Kind::Feed(_)
+                    | pb::client_request::Kind::LazyFeed(_)
+                    | pb::client_request::Kind::Load(_)
+            )
         );
         // the frame may grow by one `traceparent` field
         let fits = || {

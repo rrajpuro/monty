@@ -154,11 +154,13 @@ pub(crate) fn feed_start_sync(
         mounts,
         cwd,
         skip_type_check,
+        lazy_async_calls,
         os,
         print_target,
         checkout,
         instances,
     } = args;
+    let async_names = lazy_async_calls.names(&names);
     let ctx = DriveContext::new(
         checkout,
         instances,
@@ -174,7 +176,8 @@ pub(crate) fn feed_start_sync(
         turn_fn(move |c, p| {
             Box::pin(async move {
                 // every call suspends, so each one reaches a snapshot
-                c.set_async_functions(None);
+                c.set_lazy_async_calls(async_names.is_some());
+                c.set_async_functions(async_names);
                 c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
                     .await
             })
@@ -198,11 +201,13 @@ pub(crate) fn feed_start_async(
         mounts,
         cwd,
         skip_type_check,
+        lazy_async_calls,
         os,
         print_target,
         checkout,
         instances,
     } = args;
+    let async_names = lazy_async_calls.names(&names);
     let ctx = DriveContext::new(
         checkout,
         instances,
@@ -218,7 +223,8 @@ pub(crate) fn feed_start_async(
             turn_fn(move |c, p| {
                 Box::pin(async move {
                     // every call suspends, so each one reaches a snapshot
-                    c.set_async_functions(None);
+                    c.set_lazy_async_calls(async_names.is_some());
+                    c.set_async_functions(async_names);
                     c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
                         .await
                 })

@@ -632,6 +632,9 @@ message ClientRequest {
     Shutdown shutdown = 10;
     AbortFeed abort_feed = 11;
     Pong pong = 12;
+    // As Feed, but async host calls yield coroutines. Use a separate arm
+    // so an older worker cannot ignore the option and dispatch eagerly.
+    Feed lazy_feed = 13;
   }
 
   // W3C `traceparent` identifying the caller's span, so a worker that exports
@@ -711,6 +714,8 @@ message Configure {
   oneof first {
     Feed feed = 15;
     Load load = 16;
+    // Same semantics as ClientRequest.lazy_feed, including on the first turn.
+    Feed lazy_feed = 18;
   }
 
   // The client accepts `StreamedCalls`, so calls to async host functions
@@ -765,7 +770,8 @@ message Feed {
   // Names of host functions whose calls in this feed start without waiting,
   // as for `Function.is_async`. Covers a call of a bare name the client never
   // supplied a value for, which reaches the client only as a `FunctionCall`
-  // by name. Ignored unless `stream_async_calls` is set.
+  // by name. In a lazy_feed these names classify bare calls as async even
+  // without streaming. Explicitly supplied function values retain their type.
   repeated string async_functions = 6;
   // Calls to async host functions in this feed start without suspending
   // (see `Configure.accepts_streamed_calls`, which must also be set). False makes them

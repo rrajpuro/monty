@@ -301,7 +301,7 @@ impl Recorder {
                     length_limit_exceeded = cut.then_some(true),
                 )));
             }
-            Some(pb::client_request::Kind::Feed(f)) => {
+            Some(pb::client_request::Kind::Feed(f) | pb::client_request::Kind::LazyFeed(f)) => {
                 let (code, code_cut) = truncate_str(&f.code);
                 let (inputs, inputs_cut) = render_inputs(&f.inputs, f.values.as_ref());
                 // a feed while one is open is a checkout-level error the
@@ -691,7 +691,9 @@ impl Recorder {
     /// its own spans to: the feed's, or a `Load`'s.
     pub(crate) fn turn_traceparent(&self, request: &pb::ClientRequest) -> Option<Traceparent> {
         let span = match request.kind {
-            Some(pb::client_request::Kind::Feed(_)) => self.feed.as_ref().map(OpenSpan::span),
+            Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::LazyFeed(_)) => {
+                self.feed.as_ref().map(OpenSpan::span)
+            }
             Some(pb::client_request::Kind::Load(_)) => self.turn.as_ref(),
             _ => None,
         }?;

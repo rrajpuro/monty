@@ -166,6 +166,13 @@ The worker creates a settled awaitable and continues, avoiding a separate `Resol
 Synchronous returns still use `ResumeCall`; clients may also ignore the hint and register a pending future as before.
 Older workers omit the flag, which defaults to false, so newer clients retain the existing reply sequence.
 
+`ClientRequest.lazy_feed` and `Configure.lazy_feed` carry a `Feed` whose async host calls create coroutines.
+`Feed.async_functions` classifies unresolved bare names even without streaming. Typed values use `Function.is_async`.
+On first poll the worker allocates a call ID and uses the ordinary call protocol, including streamed calls when enabled.
+A settled `ResumeCall` answers the await directly. Unused coroutines produce no worker events.
+A separate request arm keeps an older worker from running the code eagerly if it cannot honor the option.
+A relay must preserve the arm or reject the request.
+
 Calls to async host functions start without suspending when the client sets `Configure.accepts_streamed_calls` and the feed
 sets `Feed.stream_async_calls`; a client answering every call itself, as `feed_start` does, leaves the feed's flag unset.
 A call is eligible when its callee's `Function` value has `is_async` set, or when the call has no receiver and the

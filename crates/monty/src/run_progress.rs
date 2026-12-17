@@ -1068,6 +1068,8 @@ pub(crate) enum ConvertedExit {
         allow_eager_await: bool,
         /// See [`ReplFunctionCall::is_async`](crate::ReplFunctionCall::is_async).
         is_async: bool,
+        /// Dispatch from an already awaited native coroutine.
+        deferred: bool,
         /// The call expression.
         position: SourceRange,
     },
@@ -1127,9 +1129,11 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             args,
             call_id,
             is_async,
+            deferred_from,
             ..
         }) => {
-            let position = vm.suspension_position();
+            let deferred = deferred_from.is_some();
+            let position = deferred_from.unwrap_or_else(|| vm.suspension_position());
             match vm.export_on_clock(|vm| args.into_call_args(vm)) {
                 Ok(args) => ConvertedExit::FunctionCall {
                     function_name,
@@ -1138,6 +1142,7 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
                     object_id: None,
                     allow_eager_await: vm.allow_eager_await(),
                     is_async,
+                    deferred,
                     position,
                 },
                 Err(err) => ConvertedExit::Error(err),
@@ -1177,6 +1182,7 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
                     allow_eager_await: vm.allow_eager_await(),
                     // host methods have no async marker yet
                     is_async: false,
+                    deferred: false,
                     position,
                 },
                 Err(err) => ConvertedExit::Error(err),
@@ -1278,6 +1284,7 @@ pub(crate) fn build_run_progress(
             allow_eager_await,
             // only REPL hosts start calls without waiting (`ReplFunctionCall::is_async`)
             is_async: _,
+            deferred: _,
             position,
         } => Ok(RunProgress::FunctionCall(FunctionCall {
             function_name,

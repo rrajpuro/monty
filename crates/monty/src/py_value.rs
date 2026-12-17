@@ -400,9 +400,9 @@ impl<'h> PyValue<'h> {
             Self::Exception(e) => e.py_repr_fmt(f, vm, heap_ids),
             Self::Module(m) => Ok(f.write_str(&m.get(vm.heap).repr(vm.interns))?),
             Self::Coroutine(coro) => {
-                let func = vm.interns.get_function(coro.get(vm.heap).func_id);
                 let identity = coro.py_identity().encoded();
-                Ok(write!(f, "<coroutine object {} at 0x{identity:x}>", func.qualname().render(vm.interns))?)
+                let name = coro.get(vm.heap).display_name(vm.interns);
+                Ok(write!(f, "<coroutine object {name} at 0x{identity:x}>")?)
             }
             Self::GatherFuture(gather) => Ok(write!(f, "<gather({})>", gather.get(vm.heap).item_count())?),
             Self::ExternalFuture(fut) => Ok(write!(f, "<coroutine external_future({})>", fut.get(vm.heap).call_id.raw())?),

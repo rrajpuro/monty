@@ -100,6 +100,11 @@ An `ExternalModule` copies its `attrs` dict at construction and imports as a `mo
 functions, nested `ExternalModule` values become importable submodules, and other values are converted normally.
 Its `id` identifies the module when it crosses back out of the sandbox.
 With `pool.checkout(type_check=True)`, `feed_run(..., mount=...)` also [checks static file imports](https://pydantic.dev/docs/monty/type-checking/#imports-from-mounted-files), preferring neighbouring `.pyi` files.
+On `AsyncMontySession.feed_run`, `lazy_async_calls=True` defers async host calls until awaited or scheduled.
+Both session types accept the same option on `feed_start`, or a list of extra async names for manual dispatch,
+for example `session.feed_start("a = fetch()\nawait a", lazy_async_calls=["fetch"])`.
+Calls default to immediate dispatch. The option applies per feed and requires a worker that supports it.
+
 With `stream_async_calls` (on by default for `AsyncMontyRemote`, off for `AsyncMonty`), a `feed_run` call to a
 coroutine function (by `inspect.iscoroutinefunction`) in `external_lookup`
 or an `ExternalModule` that is not awaited at once starts without suspending the worker: the call returns an awaitable

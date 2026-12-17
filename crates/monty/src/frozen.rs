@@ -11,7 +11,7 @@ use crate::{
     annotations,
     args::ArgValues,
     builtins::next,
-    bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
+    bytecode::{CallResult, Compiler, VM, compile_host_await, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
     modules::{collections, functools, re, typing},
@@ -29,6 +29,9 @@ use crate::{
 /// Qualified names persist in dumps; the registry uses compact enum keys at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum FrozenFunction {
+    /// Root continuation for an external coroutine scheduled as a task.
+    #[serde(rename = "host.await")]
+    HostAwait,
     /// Suspendable fold loop behind `functools.reduce`.
     #[serde(rename = "functools.reduce")]
     FunctoolsReduce,
@@ -158,6 +161,10 @@ impl FrozenFunction {
         let mut overlay = CompileInterns::new(interns);
         let index = overlay.functions_len();
         let source = match self {
+            Self::HostAwait => {
+                let id = compile_host_await(&mut overlay)?;
+                return Ok((id, overlay));
+            }
             Self::ForIter => {
                 let id = compile_iteration_catcher(&mut overlay)?;
                 return Ok((id, overlay));

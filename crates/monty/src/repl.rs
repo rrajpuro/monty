@@ -143,6 +143,20 @@ impl MontyRepl {
         Ok(CheckedSource(code))
     }
 
+    /// Defer calls of async host functions until the coroutine is awaited or scheduled.
+    ///
+    /// With `Some(names)`, this applies to [`MontyObject::async_function`] values
+    /// and calls to unresolved bare names in `names`. Explicitly synchronous
+    /// values and Python functions keep their usual behavior even if named here.
+    /// `None` restores the default immediate dispatch. Already created
+    /// coroutines keep their behavior. The setting survives session dumps.
+    ///
+    /// Use [`Self::feed_start`] and answer the resulting call with
+    /// [`ReplFunctionCall::resume_pending`] or [`ReplFunctionCall::resume_eager`].
+    pub fn set_lazy_async_calls(&mut self, names: Option<Vec<String>>) {
+        self.interns.lazy_async_calls = names.map(|names| names.into_iter().collect());
+    }
+
     /// Replaces the default clock, sleep and random initialization policies
     /// on every path, including [`feed_start`](Self::feed_start). See
     /// [`MontyRun::with_os_policy`](crate::MontyRun::with_os_policy).
@@ -816,6 +830,9 @@ pub struct ReplFunctionCall {
     /// [`Self::resume_pending`] without running it first.
     #[serde(default)]
     pub is_async: bool,
+    /// An await, rather than the initial call, caused this suspension.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deferred: bool,
     /// Where the call expression is in the source.
     pub position: SourceRange,
     /// Internal REPL execution snapshot.
@@ -837,7 +854,7 @@ impl ReplFunctionCall {
         result: impl Into<ExtFunctionResult>,
         print: PrintWriter<'_>,
     ) -> Result<ReplProgress, Box<ReplStartError>> {
-        self.snapshot.run(result.into(), print)
+        self.resume_result(result.into(), Turn::New, print)
     }
 
     /// Resumes execution by pushing an `ExternalFuture` for async resolution.
@@ -861,7 +878,20 @@ impl ReplFunctionCall {
         result: impl Into<ExtFunctionResult>,
         print: PrintWriter<'_>,
     ) -> Result<ReplProgress, Box<ReplStartError>> {
-        self.snapshot.run_inner(result.into(), None, Turn::Continue, print)
+        self.resume_result(result.into(), Turn::Continue, print)
+    }
+
+    /// A manually supplied result settles the coroutine that's already
+    /// being awaited. Pushing the bare value here would try to await it again.
+    fn resume_result(
+        self,
+        result: ExtFunctionResult,
+        turn: Turn,
+        print: PrintWriter<'_>,
+    ) -> Result<ReplProgress, Box<ReplStartError>> {
+        let settled = self.deferred && matches!(result, ExtFunctionResult::Return(_) | ExtFunctionResult::Error(_));
+        self.snapshot
+            .run_inner(result, settled.then_some(self.call_id), turn, print)
     }
 
     /// Resumes with a settled coroutine, preserving its awaitable value and exception timing.
@@ -1351,6 +1381,7 @@ fn build_repl_progress(
             object_id,
             allow_eager_await,
             is_async,
+            deferred,
             position,
         } => Ok(ReplProgress::FunctionCall(ReplFunctionCall {
             function_name,
@@ -1359,6 +1390,7 @@ fn build_repl_progress(
             object_id,
             allow_eager_await,
             is_async,
+            deferred,
             position,
             snapshot: new_repl_snapshot!(),
         })),

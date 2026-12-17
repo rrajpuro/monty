@@ -57,6 +57,8 @@ A proxy also remembers whether the host function is `async`.
 When the pool streams async calls (`stream_async_calls` in Python, `streamAsyncCalls` in JavaScript: off for
 subprocess pools, on for remote ones), that decides whether its calls start without waiting; otherwise every call
 suspends (see [asyncio.md](asyncio.md#calls-to-async-host-functions-raise-at-the-await)).
+With Python's [`lazy_async_calls`](../host-functions.md#deferring-async-host-calls) enabled, the async bit
+also defers dispatch. A retained coroutine uses the host lookup in effect when it runs.
 A sync and an async host function sharing one name are two distinct proxies (`f is g` is `False`), each keeping its own behaviour.
 
 Non-callable values resolved through `external_lookup` are cached in the sandbox namespace.

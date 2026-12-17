@@ -124,6 +124,11 @@ It returns a [`TurnEvent`](../api/rust/monty-pool.md#turnevent):
 Every suspension variant also carries `position`, a `SourceRange` locating the suspending expression: the call, the
 name, or the `await` the main task is blocked on.
 
+To delay dispatch until an async host coroutine runs, use `checkout.set_lazy_async_calls(true)`.
+It applies to `MontyObject::async_function` values and to bare names declared with `set_async_functions`.
+In an embedded `MontyRepl`, use `repl.set_lazy_async_calls(Some(vec!["fetch".into()]))` for the same behavior.
+The default is immediate dispatch. A coroutine can run only once.
+
 With [`PoolConfig::stream_async_calls`](../api/rust/monty-pool.md#poolconfig) (on by default for remote pools, off by
 default for subprocess pools) and a handler passed to
 [`Checkout::set_streamed_call_handler`](../api/rust/monty-pool.md#checkout), calls to async host functions that the

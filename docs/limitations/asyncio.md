@@ -271,6 +271,12 @@ An awaitable that is never awaited still runs on the host, where an un-awaited C
 The arguments cross to the host at the call, so mutating a mutable argument between the call and the `await` is
 invisible to the host function; a CPython coroutine would see the mutation.
 
+With Python's [`lazy_async_calls`](../host-functions.md#deferring-async-host-calls) enabled, an async host
+function runs only once the coroutine is driven, and sees argument mutations made before then.
+Host argument validation still happens at dispatch, so a bad call can raise later than in CPython.
+Monty does not warn when an unused coroutine is dropped.
+The option does not change `asyncio.sleep` or the scheduling of `gather`.
+
 ### `gather` does not start its children until it is awaited
 
 CPython's `gather` schedules each awaitable as a task straight away, so the children run whether or not the result is

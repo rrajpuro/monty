@@ -755,7 +755,7 @@ pub struct ClientRequest {
     /// not depend on it, and it is absent whenever the client is not tracing.
     #[prost(string, optional, tag = "20")]
     pub traceparent: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(oneof = "client_request::Kind", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12")]
+    #[prost(oneof = "client_request::Kind", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13")]
     pub kind: ::core::option::Option<client_request::Kind>,
 }
 /// Nested message and enum types in `ClientRequest`.
@@ -786,6 +786,10 @@ pub mod client_request {
         AbortFeed(super::AbortFeed),
         #[prost(message, tag = "12")]
         Pong(super::Pong),
+        /// As Feed, but async host calls yield coroutines. Use a separate arm
+        /// so an older worker cannot ignore the option and dispatch eagerly.
+        #[prost(message, tag = "13")]
+        LazyFeed(super::Feed),
     }
 }
 /// Configures the REPL session this worker will serve until `Reset`, sent once
@@ -877,7 +881,7 @@ pub struct Configure {
     /// reply is `SessionRefused`; otherwise the reply is the request's own,
     /// carrying the acknowledgement's `execution_clock`. Absent, the reply is the
     /// acknowledgement alone.
-    #[prost(oneof = "configure::First", tags = "15, 16")]
+    #[prost(oneof = "configure::First", tags = "15, 16, 18")]
     pub first: ::core::option::Option<configure::First>,
 }
 /// Nested message and enum types in `Configure`.
@@ -893,6 +897,9 @@ pub mod configure {
         Feed(super::Feed),
         #[prost(message, tag = "16")]
         Load(super::Load),
+        /// Same semantics as ClientRequest.lazy_feed, including on the first turn.
+        #[prost(message, tag = "18")]
+        LazyFeed(super::Feed),
     }
 }
 /// Executes one snippet against the session. Turn ends with `Complete`,
@@ -918,7 +925,8 @@ pub struct Feed {
     /// Names of host functions whose calls in this feed start without waiting,
     /// as for `Function.is_async`. Covers a call of a bare name the client never
     /// supplied a value for, which reaches the client only as a `FunctionCall`
-    /// by name. Ignored unless `stream_async_calls` is set.
+    /// by name. In a lazy_feed these names classify bare calls as async even
+    /// without streaming. Explicitly supplied function values retain their type.
     #[prost(string, repeated, tag = "6")]
     pub async_functions: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Calls to async host functions in this feed start without suspending

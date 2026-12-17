@@ -333,6 +333,7 @@ impl PyMontySession {
             cwd,
             os,
             skip_type_check,
+            LazyAsyncCalls::default(),
         )?;
         drive_sync(
             py,
@@ -354,7 +355,8 @@ impl PyMontySession {
     /// captured on the snapshot so `snapshot.resume_auto()` can answer
     /// subsequent suspensions from them (and from this feed's mounts), letting
     /// a caller iterate to completion without resolving each call by hand.
-    #[pyo3(signature = (code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=false))]
+    #[pyo3(signature = (code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=false, lazy_async_calls=LazyAsyncCalls::default()),
+        text_signature = "($self, code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=False, lazy_async_calls=False)")]
     #[expect(clippy::too_many_arguments)]
     fn feed_start(
         &self,
@@ -367,6 +369,7 @@ impl PyMontySession {
         cwd: Option<String>,
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
+        lazy_async_calls: LazyAsyncCalls,
     ) -> PyResult<Py<PyAny>> {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
@@ -380,6 +383,7 @@ impl PyMontySession {
             cwd,
             os,
             skip_type_check,
+            lazy_async_calls,
         )?;
         let names = HostNames::capture(py, external_lookup, self.modules.as_ref());
         feed_start_sync(py, args, names, self.repl_config.script_name.clone())
@@ -969,7 +973,7 @@ impl PyAsyncMontySession {
     /// print callbacks in this process. Session state persists across feeds.
     ///
     /// Synchronous callbacks execute in the awaiting Python task.
-    #[pyo3(signature = (code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=false))]
+    #[pyo3(signature = (code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=false, lazy_async_calls=false))]
     #[expect(clippy::too_many_arguments)]
     fn feed_run<'py>(
         &self,
@@ -982,6 +986,7 @@ impl PyAsyncMontySession {
         cwd: Option<String>,
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
+        lazy_async_calls: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
@@ -995,6 +1000,7 @@ impl PyAsyncMontySession {
             cwd,
             os,
             skip_type_check,
+            LazyAsyncCalls(lazy_async_calls.then(Vec::new)),
         )?;
         let names = HostNames::capture(py, external_lookup, self.modules.as_ref());
         let abandoned = Arc::clone(&self.drive_abandoned);
@@ -1006,7 +1012,8 @@ impl PyAsyncMontySession {
     /// is awaitable) or a `MontyComplete`. See that method for the
     /// snapshot-driven protocol and the `external_lookup` / `os` capture that
     /// backs `resume_auto()`.
-    #[pyo3(signature = (code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=false))]
+    #[pyo3(signature = (code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=false, lazy_async_calls=LazyAsyncCalls::default()),
+        text_signature = "($self, code, *, inputs=None, external_lookup=None, print_callback=None, mount=None, cwd=None, os=None, skip_type_check=False, lazy_async_calls=False)")]
     #[expect(clippy::too_many_arguments)]
     fn feed_start<'py>(
         &self,
@@ -1019,6 +1026,7 @@ impl PyAsyncMontySession {
         cwd: Option<String>,
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
+        lazy_async_calls: LazyAsyncCalls,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.used.store(true, Ordering::Relaxed);
         let args = FeedArgs::extract(
@@ -1032,6 +1040,7 @@ impl PyAsyncMontySession {
             cwd,
             os,
             skip_type_check,
+            lazy_async_calls,
         )?;
         let names = HostNames::capture(py, external_lookup, self.modules.as_ref());
         feed_start_async(py, args, names, self.repl_config.script_name.clone())
@@ -1506,6 +1515,37 @@ impl<'a, 'py> FromPyObject<'a, 'py> for TypeCheckFormatArg {
     }
 }
 
+/// Snapshot drivers can declare additional bare async names without
+/// installing a Python callback. An empty list still enables lazy calls
+/// for explicitly typed values and coroutine functions in the lookup.
+#[derive(Default)]
+pub(crate) struct LazyAsyncCalls(Option<Vec<String>>);
+
+impl LazyAsyncCalls {
+    pub(crate) fn names(self, host: &HostNames) -> Option<Vec<String>> {
+        self.0.map(|mut extra| {
+            extra.extend_from_slice(&host.async_functions);
+            extra
+        })
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for LazyAsyncCalls {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(enabled) = ob.cast_exact::<PyBool>() {
+            Ok(Self(enabled.is_true().then(Vec::new)))
+        } else if let Ok(names) = ob.cast::<PyList>() {
+            Ok(Self(Some(names.extract()?)))
+        } else {
+            Err(PyTypeError::new_err(
+                "lazy_async_calls must be a bool or a list of async function names",
+            ))
+        }
+    }
+}
+
 /// The `assert_message_annotations` checkout argument: `True`/`False`, or an
 /// int giving a custom operand-repr truncation length in bytes.
 #[derive(Clone, Copy, Default)]
@@ -1575,6 +1615,7 @@ pub(crate) struct FeedArgs {
     /// pool default (first mount, else `/`).
     pub(crate) cwd: Option<String>,
     pub(crate) skip_type_check: bool,
+    pub(crate) lazy_async_calls: LazyAsyncCalls,
     pub(crate) os: Option<Py<PyAny>>,
     pub(crate) print_target: PrintTarget,
     pub(crate) checkout: SharedCheckout,
@@ -1594,6 +1635,7 @@ impl FeedArgs {
         cwd: Option<String>,
         os: Option<Py<PyAny>>,
         skip_type_check: bool,
+        lazy_async_calls: LazyAsyncCalls,
     ) -> PyResult<Self> {
         check_callable(py, os.as_ref())?;
         Ok(Self {
@@ -1603,6 +1645,7 @@ impl FeedArgs {
             mounts: extract_mount_specs(mount)?,
             cwd,
             skip_type_check,
+            lazy_async_calls,
             os,
             print_target: PrintTarget::from_py(print_callback)?,
             checkout: Arc::clone(checkout),
@@ -1625,6 +1668,7 @@ fn drive_sync(py: Python<'_>, args: FeedArgs, names: &HostNames) -> PyResult<Py<
         mounts,
         cwd,
         skip_type_check,
+        lazy_async_calls,
         os,
         print_target,
         checkout,
@@ -1641,6 +1685,7 @@ fn drive_sync(py: Python<'_>, args: FeedArgs, names: &HostNames) -> PyResult<Py<
         turn_fn(move |c, p| {
             Box::pin(async move {
                 // coroutine functions cannot run here, so their calls suspend as any call
+                c.set_lazy_async_calls(lazy_async_calls.0.is_some());
                 c.set_async_functions(None);
                 c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
                     .await
@@ -1878,6 +1923,7 @@ async fn drive_async_inner(args: FeedArgs, names: HostNames, started: Arc<Atomic
         mounts,
         cwd,
         skip_type_check,
+        lazy_async_calls,
         os,
         print_target,
         checkout,
@@ -1900,6 +1946,7 @@ async fn drive_async_inner(args: FeedArgs, names: HostNames, started: Arc<Atomic
             // `AbandonGuard`)
             started.store(true, Ordering::Release);
             Box::pin(async move {
+                c.set_lazy_async_calls(lazy_async_calls.0.is_some());
                 c.set_async_functions(Some(async_functions));
                 c.set_streamed_call_handler(Some(handler));
                 c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
