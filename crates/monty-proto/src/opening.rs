@@ -13,6 +13,8 @@ use crate::{Traceparent, budgeted_prost::encoding, decode_budget, pb};
 const CONFIGURE_TAG: u32 = 1;
 /// `monty.v1.Configure.feed`'s field number.
 const FEED_TAG: u32 = 15;
+/// Field number of the lazy variant of the opening feed.
+const LAZY_FEED_TAG: u32 = 18;
 /// `monty.v1.Configure.load`'s field number.
 const LOAD_TAG: u32 = 16;
 /// `monty.v1.ClientRequest.traceparent`'s field number.
@@ -35,7 +37,7 @@ pub struct OpeningRequest<'a> {
 /// The borrowed first request.
 #[derive(Debug)]
 enum First<'a> {
-    Feed(&'a pb::Feed),
+    Feed(&'a pb::Feed, u32),
     Load(&'a pb::Load),
 }
 
@@ -45,7 +47,8 @@ impl<'a> OpeningRequest<'a> {
     #[must_use]
     pub fn new(configure: &'a pb::Configure, request: &'a pb::ClientRequest) -> Option<Self> {
         let first = match &request.kind {
-            Some(pb::client_request::Kind::Feed(feed)) => First::Feed(feed),
+            Some(pb::client_request::Kind::Feed(feed)) => First::Feed(feed, FEED_TAG),
+            Some(pb::client_request::Kind::LazyFeed(feed)) => First::Feed(feed, LAZY_FEED_TAG),
             Some(pb::client_request::Kind::Load(load)) => First::Load(load),
             _ => return None,
         };
@@ -71,7 +74,7 @@ impl<'a> OpeningRequest<'a> {
     /// The encoded length of the `Configure` with `first` set.
     fn configure_len(&self) -> usize {
         let first = match self.first {
-            First::Feed(feed) => encoding::message::encoded_len(FEED_TAG, feed),
+            First::Feed(feed, tag) => encoding::message::encoded_len(tag, feed),
             First::Load(load) => encoding::message::encoded_len(LOAD_TAG, load),
         };
         self.configure.encoded_len() + first
@@ -90,7 +93,7 @@ impl Message for OpeningRequest<'_> {
         encode_varint(self.configure_len() as u64, buf);
         self.configure.encode_raw(buf);
         match self.first {
-            First::Feed(feed) => encoding::message::encode(FEED_TAG, feed, buf),
+            First::Feed(feed, tag) => encoding::message::encode(tag, feed, buf),
             First::Load(load) => encoding::message::encode(LOAD_TAG, load, buf),
         }
         encode_traceparent(self.traceparent(), buf);

@@ -1275,6 +1275,32 @@ fn gathered_async_calls_take_one_round_trip() {
     assert_eq!(expect_complete(event), MontyObject::list(vec![MontyObject::int(7); 20]));
 }
 
+/// Lazy dispatch changes when calls reach the worker, not how they are batched.
+#[test]
+fn lazy_gather_streams_only_the_scheduled_calls_in_one_turn() {
+    let mut worker = Worker::default();
+    create_repl(&mut worker);
+    let request = frame_request(pb::client_request::Kind::LazyFeed(pb::Feed {
+        code: "import asyncio\nunused = fetch(0)\nawait asyncio.gather(fetch(1), fetch(2))".into(),
+        cwd: "/".into(),
+        async_functions: vec!["fetch".to_owned()].into(),
+        stream_async_calls: true,
+        ..pb::Feed::default()
+    }));
+    let events = decode_events(&dispatch_frame(&mut worker, &request).0);
+    assert_eq!(
+        streamed_calls(&events),
+        vec![
+            ("fetch".to_owned(), vec![MontyObject::int(1)]),
+            ("fetch".to_owned(), vec![MontyObject::int(2)]),
+        ]
+    );
+    let Some(pb::worker_event::Kind::ResolveFutures(waiting)) = events.last() else {
+        panic!("expected the two scheduled calls to block, got {events:?}")
+    };
+    assert_eq!(waiting.pending_call_ids.len(), 2);
+}
+
 /// A client that did not ask for `StreamedCalls` gets the suspension it understands.
 #[test]
 fn async_calls_suspend_without_accepting_streamed_calls() {

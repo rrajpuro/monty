@@ -523,7 +523,7 @@ impl TurnMetrics {
                 self.begin_session();
                 self.turn = Some(("configure", now));
             }
-            Some(pb::client_request::Kind::Feed(_)) => {
+            Some(pb::client_request::Kind::Feed(_) | pb::client_request::Kind::LazyFeed(_)) => {
                 self.abandon_pending();
                 self.feed = Some(now);
                 self.run_active = true;

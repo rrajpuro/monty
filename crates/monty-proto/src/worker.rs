@@ -379,7 +379,8 @@ impl Worker {
                     None => reply,
                 }
             }
-            pb::client_request::Kind::Feed(feed) => self.handle_repl_feed(feed, sink),
+            pb::client_request::Kind::Feed(feed) => self.handle_repl_feed(feed, false, sink),
+            pb::client_request::Kind::LazyFeed(feed) => self.handle_repl_feed(feed, true, sink),
             // The Monty sandbox has no host interpreter to install packages for;
             // dependency installation is only supported by the CPython worker.
             // Answer with a session-preserving error rather than a hard failure.
@@ -628,7 +629,8 @@ impl Worker {
         }
         sink.session_opened(self.session_budget());
         let mut event = match first {
-            pb::configure::First::Feed(feed) => self.handle_repl_feed(feed, sink),
+            pb::configure::First::Feed(feed) => self.handle_repl_feed(feed, false, sink),
+            pb::configure::First::LazyFeed(feed) => self.handle_repl_feed(feed, true, sink),
             pb::configure::First::Load(load) => self.handle_load(&load),
         };
         event.execution_clock = configured.execution_clock;
@@ -717,7 +719,7 @@ impl Worker {
     }
 
     /// Checks source nesting and requests missing host stubs before starting a feed.
-    fn handle_repl_feed(&mut self, feed: pb::Feed, sink: &mut dyn EventSink) -> pb::WorkerEvent {
+    fn handle_repl_feed(&mut self, feed: pb::Feed, lazy: bool, sink: &mut dyn EventSink) -> pb::WorkerEvent {
         if let Err(event) = self.ensure_repl() {
             return *event;
         }
@@ -732,7 +734,16 @@ impl Worker {
             unreachable!("checked Ready above");
         };
         self.feed_streams_async_calls = feed.stream_async_calls;
-        self.feed_async_functions = feed.async_functions.into_inner().into_iter().collect();
+        let names = feed.async_functions.into_inner();
+        if lazy {
+            // The VM classifies bare calls before dispatch. Trust the actual
+            // function's async bit here, including for a synchronous alias.
+            self.feed_async_functions.clear();
+            repl.set_lazy_async_calls(Some(names));
+        } else {
+            repl.set_lazy_async_calls(None);
+            self.feed_async_functions = names.into_iter().collect();
+        }
         // Check nesting before the import scan, ty or the compiler parses the snippet.
         let code = feed.code;
         let checked = match repl.check_source(&code) {

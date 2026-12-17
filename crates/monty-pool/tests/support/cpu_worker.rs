@@ -27,6 +27,7 @@ fn main() {
         if let pb::client_request::Kind::Configure(config) = &mut kind {
             match config.first.take() {
                 Some(pb::configure::First::Feed(feed)) => kind = pb::client_request::Kind::Feed(feed),
+                Some(pb::configure::First::LazyFeed(feed)) => kind = pb::client_request::Kind::LazyFeed(feed),
                 Some(pb::configure::First::Load(load)) => kind = pb::client_request::Kind::Load(load),
                 None => {}
             }

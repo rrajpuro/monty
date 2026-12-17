@@ -247,6 +247,7 @@ impl MockStream {
         };
         let first = match configure.first.take() {
             Some(pb::configure::First::Feed(feed)) => pb::client_request::Kind::Feed(feed),
+            Some(pb::configure::First::LazyFeed(feed)) => pb::client_request::Kind::LazyFeed(feed),
             Some(pb::configure::First::Load(load)) => pb::client_request::Kind::Load(load),
             None => return Some(message),
         };

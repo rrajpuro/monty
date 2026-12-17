@@ -45,7 +45,15 @@ fn an_opening_request_encodes_as_configure_with_first() {
         })),
         traceparent: None,
     };
-    for request in [feed(), load] {
+    let lazy = pb::ClientRequest {
+        kind: Some(RequestKind::LazyFeed(pb::Feed {
+            code: "await fetch()".into(),
+            async_functions: vec!["fetch".to_owned()].into(),
+            ..Default::default()
+        })),
+        traceparent: None,
+    };
+    for request in [feed(), lazy, load] {
         let request = pb::ClientRequest {
             traceparent: Some("00-trace".to_owned()),
             ..request
@@ -57,6 +65,7 @@ fn an_opening_request_encodes_as_configure_with_first() {
         let opening = OpeningRequest::new(&configure, &request).expect("a first request");
         let first = match request.kind.clone() {
             Some(RequestKind::Feed(feed)) => pb::configure::First::Feed(feed),
+            Some(RequestKind::LazyFeed(feed)) => pb::configure::First::LazyFeed(feed),
             Some(RequestKind::Load(load)) => pb::configure::First::Load(load),
             other => panic!("not a first request: {other:?}"),
         };
