@@ -965,6 +965,7 @@ class MontySession:
         cwd: str | None = None,
         os: OsHandler | None = None,
         skip_type_check: bool = False,
+        lazy_async_calls: bool | list[str] = False,
     ) -> SyncSnapshot:
         """
         Start a snippet and return a snapshot at each external call, OS call,
@@ -1016,6 +1017,12 @@ class MontySession:
                 snapshots.
             skip_type_check: Skip type checking for this feed even when the
                 session was checked out with `type_check=True`.
+            lazy_async_calls: Defer calls to async host functions until first
+                awaited or scheduled. Only affects calls created in this feed.
+                Defaults to immediate dispatch. With `True`, Monty recognizes
+                async host values and coroutine functions in `external_lookup`.
+                Pass a list to also declare bare async names you handle manually.
+                Other bare names still suspend at the call.
         """
 
     def load_session(self, state: bytes) -> None:
@@ -1396,6 +1403,7 @@ class AsyncMontySession:
         cwd: str | None = None,
         os: OsHandler | None = None,
         skip_type_check: bool = False,
+        lazy_async_calls: bool = False,
     ) -> Any:
         """
         Execute one snippet in the worker and return its result.
@@ -1443,6 +1451,9 @@ class AsyncMontySession:
                 instance, called with keyword arguments.
             skip_type_check: Skip type checking for this feed even when the
                 session was checked out with `type_check=True`.
+            lazy_async_calls: Defer calls to async host functions until first
+                awaited or scheduled. Only affects calls created in this feed.
+                Defaults to immediate dispatch.
         """
 
     async def feed_start(
@@ -1456,6 +1467,7 @@ class AsyncMontySession:
         cwd: str | None = None,
         os: OsHandler | None = None,
         skip_type_check: bool = False,
+        lazy_async_calls: bool | list[str] = False,
     ) -> AsyncSnapshot:
         """
         Async counterpart of `MontySession.feed_start`: resolves to a snapshot
@@ -1498,6 +1510,12 @@ class AsyncMontySession:
                 snapshots.
             skip_type_check: Skip type checking for this feed even when the
                 session was checked out with `type_check=True`.
+            lazy_async_calls: Defer calls to async host functions until first
+                awaited or scheduled. Only affects calls created in this feed.
+                Defaults to immediate dispatch. With `True`, Monty recognizes
+                async host values and coroutine functions in `external_lookup`.
+                Pass a list to also declare bare async names you handle manually.
+                Other bare names still suspend at the call.
         """
 
     async def load_session(self, state: bytes) -> None:
