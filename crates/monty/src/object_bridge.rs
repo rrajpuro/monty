@@ -459,10 +459,8 @@ impl GraphExporter {
                 }
             }
             HeapReadOutput::Coroutine(coro) => {
-                let func_id = coro.get(vm.heap).func_id;
-                let func = vm.interns.get_function(func_id);
-                // The sandbox `repr` without its address, as for generators.
-                let name = func.qualname().render(vm.interns);
+                // The sandbox repr without its address, as for generators.
+                let name = coro.get(vm.heap).display_name(vm.interns);
                 MontyNode::Repr(format!("<coroutine object {name}>"))
             }
             HeapReadOutput::GatherFuture(gather) => {

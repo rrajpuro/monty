@@ -24,7 +24,7 @@ mod string_access_cache;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     mem,
     num::NonZeroU32,
     slice::from_ref,
@@ -3794,6 +3794,9 @@ pub(crate) struct Interns {
     functions: Entries<Box<Function>>,
     /// Installed internal implementations by identity, ordered for stable dump bytes.
     frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+    /// When enabled, these bare names are async in addition to explicitly typed host values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lazy_async_calls: Option<BTreeSet<String>>,
     eval_sources: Entries<Arc<str>>,
     /// Sources of imported `.py` files, with the virtual paths tracebacks name.
     #[serde(default)]
@@ -3825,6 +3828,8 @@ struct InternsWire {
     functions: Entries<Box<Function>>,
     #[serde(default)]
     frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
+    #[serde(default)]
+    lazy_async_calls: Option<BTreeSet<String>>,
     eval_sources: Entries<Arc<str>>,
     #[serde(default)]
     file_sources: Entries<FileSource>,
@@ -3864,6 +3869,7 @@ impl TryFrom<InternsWire> for Interns {
             long_ints: wire.long_ints,
             functions: wire.functions,
             frozen_functions: wire.frozen_functions,
+            lazy_async_calls: wire.lazy_async_calls,
             eval_sources: wire.eval_sources,
             file_sources: wire.file_sources,
             string_id_by_name: RefCell::new(string_id_by_name),
@@ -3903,6 +3909,7 @@ impl Interns {
             long_ints: Entries::default(),
             functions: Entries::default(),
             frozen_functions: RefCell::default(),
+            lazy_async_calls: None,
             eval_sources: Entries::default(),
             file_sources: Entries::default(),
             string_id_by_name: RefCell::default(),
@@ -3922,6 +3929,7 @@ impl Interns {
             long_ints: Entries::default(),
             functions: Entries::default(),
             frozen_functions: RefCell::default(),
+            lazy_async_calls: None,
             eval_sources: Entries::default(),
             file_sources: Entries::default(),
             string_id_by_name: RefCell::new(AHashMap::with_capacity(capacity)),

@@ -4,14 +4,18 @@
 //! and task identifiers. The host acts as the event loop - external function
 //! calls return `ExternalFuture` objects that can be awaited.
 
+use std::{borrow::Cow, mem, sync::Arc};
+
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use smallvec::SmallVec;
 
 use crate::{
+    args::{ArgValues, KwargsValues},
     exception_private::RunError,
     heap::{ContainsHeap, DropWithContext, HeapId},
-    intern::FunctionId,
+    intern::{FunctionId, Interns},
+    parse::CodeRange,
     value::Value,
 };
 
@@ -75,11 +79,11 @@ pub(crate) enum CoroutineState {
 
 /// A coroutine object representing an async function call result.
 ///
-/// Created when an `async def` function is called. Argument binding happens at call time;
-/// awaiting the coroutine starts execution. Coroutines use single-shot semantics -
-/// they can only be awaited once.
+/// A Python coroutine binds arguments at call time. A lazy host coroutine
+/// holds evaluated arguments until dispatch, when the host binds them.
+/// Both start on first poll and can only be awaited once.
 ///
-/// # Namespace Layout
+/// # Python coroutine namespace layout
 ///
 /// The `namespace` vector is pre-sized to match the function's namespace size and contains:
 /// ```text
@@ -93,10 +97,14 @@ pub(crate) enum CoroutineState {
 /// as inline locals, and a new frame is pushed to execute the async function body.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Coroutine {
-    /// The async function to execute.
+    /// The Python body or the shared two-instruction native task continuation.
     pub func_id: FunctionId,
-    /// Pre-bound namespace values (sized to function namespace).
-    /// Contains bound parameters, captured cells, and uninitialized locals.
+    /// Native host coroutines use the existing scheduler and traced value
+    /// slots. Only they need this additional metadata.
+    #[serde(rename = "H", default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<Box<HostCoroutine>>,
+    /// Python locals and closure cells, or the captures for a native coroutine.
+    /// Both paths share tracing and reference-count teardown.
     pub namespace: Vec<Value>,
     /// Current execution state.
     pub state: CoroutineState,
@@ -104,7 +112,69 @@ pub(crate) struct Coroutine {
     /// function was defined under; `None` when its globals are module slots.
     pub globals: Option<HeapId>,
 }
+
+/// A single-use external call. Its source may be an earlier REPL input.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct HostCoroutine {
+    #[serde(rename = "N")]
+    pub name: Arc<str>,
+    #[serde(rename = "S", default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<CodeRange>,
+    #[serde(rename = "P")]
+    positional: usize,
+}
+
 impl Coroutine {
+    /// Name shown in sandbox reprs and exported values.
+    pub fn display_name<'a>(&'a self, interns: &'a Interns) -> Cow<'a, str> {
+        match &self.host {
+            Some(host) => Cow::Borrowed(&host.name),
+            None => interns.get_function(self.func_id).qualname().render(interns),
+        }
+    }
+
+    /// Positional arguments precede alternating keyword names and values.
+    /// Keep references to mutable objects until dispatch.
+    pub fn host_call(func_id: FunctionId, name: Arc<str>, args: ArgValues, position: Option<CodeRange>) -> Self {
+        let (args, kwargs) = args.into_parts();
+        let positional = args.len();
+        let mut namespace = Vec::with_capacity(positional + 2 * kwargs.len());
+        namespace.extend(args);
+        for (name, value) in kwargs {
+            namespace.push(name);
+            namespace.push(value);
+        }
+        Self {
+            func_id,
+            namespace,
+            state: CoroutineState::New,
+            globals: None,
+            host: Some(Box::new(HostCoroutine {
+                name,
+                position,
+                positional,
+            })),
+        }
+    }
+
+    /// Transfer all captured references to the dispatch. A reference to a
+    /// used coroutine must not keep the arguments alive.
+    pub fn take_host_args(&mut self) -> ArgValues {
+        let positional = self.host.as_ref().expect("host coroutine").positional;
+        let mut args = mem::take(&mut self.namespace);
+        let kwargs = if positional == args.len() {
+            KwargsValues::Empty
+        } else {
+            let mut pairs = Vec::with_capacity((args.len() - positional) / 2);
+            let mut rest = args.drain(positional..);
+            while let Some(key) = rest.next() {
+                pairs.push((key, rest.next().expect("paired keyword value")));
+            }
+            KwargsValues::Pairs(pairs)
+        };
+        ArgValues::from_parts(args, kwargs)
+    }
+
     /// Creates a new coroutine for an async function call.
     ///
     /// # Arguments
@@ -114,6 +184,7 @@ impl Coroutine {
     pub fn new(func_id: FunctionId, namespace: Vec<Value>, globals: Option<HeapId>) -> Self {
         Self {
             func_id,
+            host: None,
             namespace,
             state: CoroutineState::New,
             globals,

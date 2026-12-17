@@ -92,7 +92,7 @@ impl<'h> VM<'h> {
                 let heap_id = *heap_id;
 
                 let poll = match this.heap.read(heap_id) {
-                    HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
+                    HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro, at_await_opcode),
                     HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, awaiter)?,
                     HeapReadOutput::ExternalFuture(fut) => {
                         let is_sleep = fut.get(this.heap).is_sleep;
@@ -134,10 +134,18 @@ impl<'h> VM<'h> {
     ///
     /// Validates the coroutine is in `New` state, extracts its captured namespace
     /// and cells, marks it as `Running`, and pushes a frame to execute the coroutine body.
-    fn await_coroutine(&mut self, coro: &HeapObjectRead<'h, Coroutine>) -> Result<AwaitResult, RunError> {
+    fn await_coroutine(
+        &mut self,
+        coro: &HeapObjectRead<'h, Coroutine>,
+        at_await_opcode: bool,
+    ) -> Result<AwaitResult, RunError> {
         // Check if coroutine can be awaited (must be New)
         if coro.get(self.heap).state != CoroutineState::New {
             return Err(ExcType::cannot_reuse_already_awaited_coroutine());
+        }
+
+        if coro.get(self.heap).host.is_some() {
+            return self.await_host_coroutine(coro, at_await_opcode);
         }
 
         // Extract coroutine data before mutating
@@ -1270,6 +1278,11 @@ impl<'h> VM<'h> {
         // Check state
         if coro.get(self.heap).state != CoroutineState::New {
             return Err(ExcType::cannot_reuse_already_awaited_coroutine());
+        }
+
+        if coro.get(self.heap).host.is_some() {
+            self.start_host_task(coroutine_id, coro.get(self.heap).func_id)?;
+            return Ok(());
         }
 
         // Extract coroutine data

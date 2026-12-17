@@ -99,11 +99,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ExtFunction> {
         Ok(write!(f, "<function '{}' external>", self.get(vm.heap).as_str())?)
     }
 
-    /// Suspends: only the host can run this, so the VM yields the name and the
-    /// arguments and waits to be resumed with the result. An async function's
-    /// call is flagged, so a supporting worker can start it without waiting.
+    /// Yield the call immediately by default. In lazy mode, only an async
+    /// function returns a coroutine. Its arguments stay in the sandbox until
+    /// the scheduler drives it.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let function = self.get(vm.heap);
+        if function.is_async() && vm.interns.lazy_async_calls.is_some() {
+            return vm.capture_host_call(function.cache_key(), args);
+        }
         Ok(CallResult::External {
             name: function.clone_name(),
             args,
